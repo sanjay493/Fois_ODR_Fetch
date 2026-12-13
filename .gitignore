@@ -1,4 +1,7 @@
 venv/
 __pycache__/
 foistest.csv
-foistest.csv.tmp
+foistest0.csv
+allottest2.csv
+*.csv.tmp
+fetch_log.txt
