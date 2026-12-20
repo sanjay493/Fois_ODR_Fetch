@@ -12,6 +12,7 @@ import datetime
 import os
 import ssl
 import sys
+import time
 
 import requests
 from bs4 import BeautifulSoup
@@ -22,8 +23,14 @@ PORTAL = PORTAL_ORIGIN + '/FOISWebPortal/'
 # Python's default cipher list leaves this out, which fails the portal's TLS handshake.
 LEGACY_CIPHER = 'AES128-GCM-SHA256'
 TIMEOUT_SECONDS = (5, 60)  # (connect, read)
+# The portal often answers "unable to process your request currently" and then works moments later.
+RETRY_DELAYS_SECONDS = (5, 10, 20)
 OUTPUT_DIR = os.path.dirname(os.path.abspath(__file__))
 DIVISION = 'CKP'
+
+
+class PortalBusyError(ValueError):
+    """The portal answered with its temporary "please try after some time" page."""
 
 
 def report_specs():
@@ -104,10 +111,37 @@ def write_csv(rows, path):
         raise
 
 
-def fetch_report(session, page, form_data, output_file, keep_headers):
+def check_portal_error(soup):
+    """Raise if this is the portal's error page, which it sends with a normal 200 status."""
+    error = soup.find(id='ErrMsg')
+    if error is None:
+        return
+    message = error.get_text(' ', strip=True)
+    if 'TRY AFTER SOME TIME' in message.upper():
+        raise PortalBusyError('FOIS is busy: ' + message)
+    raise ValueError('FOIS returned an error: ' + message)
+
+
+def request_page(session, page, form_data):
     response = session.post(PORTAL + page, data=form_data, timeout=TIMEOUT_SECONDS)
     response.raise_for_status()
     soup = BeautifulSoup(response.content, 'html.parser')
+    check_portal_error(soup)
+    return soup
+
+
+def request_page_with_retry(session, page, form_data):
+    """Request a page, waiting and trying again while the portal says it is busy."""
+    for delay in RETRY_DELAYS_SECONDS:
+        try:
+            return request_page(session, page, form_data)
+        except PortalBusyError:
+            time.sleep(delay)
+    return request_page(session, page, form_data)
+
+
+def fetch_report(session, page, form_data, output_file, keep_headers):
+    soup = request_page_with_retry(session, page, form_data)
     rows = extract_rows(find_data_table(soup), keep_headers)
     write_csv(rows, os.path.join(OUTPUT_DIR, output_file))
     return len(rows)
