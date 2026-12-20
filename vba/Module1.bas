@@ -11,6 +11,7 @@ Private Const SETUP_SHEET As String = "Report"
 Private Const TYPE_LIST As String = "Report!$CL$2:$CL$60"
 Private Const OTHERS_DEST As String = "SALES"
 Private Const REPORT_SHEET As String = "Rake_Position"
+Private Const CELL_TOTAL As String = "Total: "
 
 ' Used only when Report!CR is empty.
 Private Const DEFAULT_STATIONS As String = "BYFS,ISCG,SOBK,FOS,SSMK,PBSB,HLSR,IISM"
@@ -89,12 +90,12 @@ Sub copy_odr()
     lastRow = LastRowIn(src, "H")
     DeleteBlankRows src.Range("H2:H" & lastRow)
     lastRow = LastRowIn(src, "H")
-    src.Range("A1:X" & lastRow).RemoveDuplicates Columns:=Array(2, 3, 4, 5, 6, 7, 8, 9, 10, _
-        11, 12, 13, 14, 15, 16), Header:=xlYes
-    lastRow = LastRowIn(src, "H")
+    ' One row per indent; the rows it drops get 0 outstanding units, so the >25 filter below skips them.
+    KeepMainLines src, lastRow
 
     ' Clear last run's rows. AB2:AC2 hold the formulas that are filled down, so keep them.
     Set ws = ThisWorkbook.Worksheets("ODR")
+    ShowAllRows ws
     n = ClearToRow(ws)
     ws.Range("A2:AA" & n).ClearContents
     ws.Range("AB3:AC" & n).ClearContents
@@ -130,6 +131,50 @@ Sub copy_odr()
 End Sub
 
 
+' FOIS lists a mixed rake on several lines, one per wagon type. Keeps the line with the most
+' outstanding units for each indent (columns B:P) and zeroes the outstanding units (T) of the
+' others. An indent whose supplied units (V) cover all its indented units (R) is zeroed completely.
+Private Sub KeepMainLines(ByVal ws As Worksheet, ByVal lastRow As Long)
+    Dim data As Variant, outUnits As Variant, key As String, lineKey As String
+    Dim best As Object, seen As Object, indented As Object, supplied As Object
+    Dim keys() As String, i As Long, c As Long
+    If lastRow < 2 Then Exit Sub
+
+    Set best = CreateObject("Scripting.Dictionary")
+    Set seen = CreateObject("Scripting.Dictionary")
+    Set indented = CreateObject("Scripting.Dictionary")
+    Set supplied = CreateObject("Scripting.Dictionary")
+    data = ws.Range("A2:W" & lastRow).Value2
+    ReDim keys(1 To UBound(data, 1))
+
+    For i = 1 To UBound(data, 1)
+        key = ""
+        For c = 2 To 16: key = key & "|" & CStr(data(i, c)): Next
+        keys(i) = key
+        ' An exact repeat of a line must not count its units twice.
+        lineKey = key & "|" & CStr(data(i, 17)) & "|" & CStr(data(i, 18)) & "|" & CStr(data(i, 20))
+        If Not seen.Exists(lineKey) Then
+            seen.Add lineKey, True
+            indented(key) = indented(key) + Val(CStr(data(i, 18)))
+        End If
+        If Val(CStr(data(i, 22))) > supplied(key) Then supplied(key) = Val(CStr(data(i, 22)))
+        If Not best.Exists(key) Then
+            best.Add key, i
+        ElseIf Val(CStr(data(i, 20))) > Val(CStr(data(best(key), 20))) Then
+            best(key) = i
+        End If
+    Next
+
+    ReDim outUnits(1 To UBound(data, 1), 1 To 1)
+    For i = 1 To UBound(data, 1)
+        key = keys(i)
+        outUnits(i, 1) = data(i, 20)
+        If best(key) <> i Then outUnits(i, 1) = 0
+        If indented(key) > 0 And supplied(key) >= indented(key) Then outUnits(i, 1) = 0
+    Next
+    ws.Range("T2:T" & lastRow).Value2 = outUnits
+End Sub
+
 Sub copy_gpwis()
     Dim src As Worksheet, ws As Worksheet
     Dim lastRow As Long, n As Long
@@ -149,6 +194,7 @@ Sub copy_gpwis()
     lastRow = LastRowIn(src, "A")
 
     Set ws = ThisWorkbook.Worksheets("Indent_Hist")
+    ShowAllRows ws
     n = ClearToRow(ws)
     ws.Range("A2:M" & n).ClearContents
     ' N2:O2 hold the indent key and GP flag formulas that are filled down, so keep them.
@@ -188,6 +234,7 @@ Sub copy_Allotments()
 
     ' R2:S2 hold the lookup key formula and label that are filled down, so keep them.
     Set ws = ThisWorkbook.Worksheets("ALLOW")
+    ShowAllRows ws
     n = ClearToRow(ws)
     ws.Range("A2:Q" & n).ClearContents
     ws.Range("R3:S" & n).ClearContents
@@ -220,6 +267,7 @@ Function BuildRakePosition() As Range
     Set indents = CreateObject("Scripting.Dictionary")
     Set pending = CreateObject("Scripting.Dictionary")
 
+    ShowAllRows ThisWorkbook.Worksheets("ODR")
     With ThisWorkbook.Worksheets("ODR")
         n = LastRowIn(ThisWorkbook.Worksheets("ODR"), "A")
         If n >= 2 Then data = .Range("A2:AC" & n).Value
@@ -231,7 +279,7 @@ Function BuildRakePosition() As Range
             typ = CellText(data(i, 27)): remarks = CellText(data(i, 29))
             If stations.Exists(st) And Len(dst) > 0 And Len(typ) > 0 Then
                 ' New codes join the setup lists, so they show up now and can be reordered later.
-                If Not types.Exists(typ) Then AppendToList "CL", typ, "N", types, typeFlag
+                If Not types.Exists(typ) Then AppendToList "CL", typ, "Y", types, typeFlag
                 If Not dests.Exists(dst) Then AppendToList "CO", dst, "N", dests, sailFlag
                 Bump indents, st & "|" & dst & "|" & typ
                 Bump indents, st & "|" & dst
@@ -367,6 +415,7 @@ Private Sub FormatRakePosition(ByVal ws As Worksheet, ByVal lastCol As Long, ByV
     ws.Columns(2).ColumnWidth = 8
     ws.Columns(3).ColumnWidth = 11
     ws.Range(ws.Cells(1, 4), ws.Cells(1, lastCol)).EntireColumn.ColumnWidth = 14
+    MarkCellTotals ws.Range(ws.Cells(3, 4), ws.Cells(tableEnd, totalCol - 1))
     ws.Rows("2:" & tableEnd).AutoFit
     ws.Rows(lastRow - 1).RowHeight = 28: ws.Rows(lastRow).RowHeight = 28
 
@@ -380,10 +429,26 @@ Private Sub FormatRakePosition(ByVal ws As Worksheet, ByVal lastCol As Long, ByV
     On Error GoTo 0
 End Sub
 
+' Makes the "Total: n" part of the mixed cells bold and rust brown.
+Private Sub MarkCellTotals(ByVal rng As Range)
+    Dim cell As Range, p As Long
+    For Each cell In rng.Cells
+        p = InStr(CStr(cell.Value), CELL_TOTAL)
+        If p > 0 Then
+            With cell.Characters(p, Len(cell.Value) - p + 1).Font
+                .Bold = True
+                .Color = RGB(183, 65, 14)
+            End With
+        End If
+    Next cell
+End Sub
+
 ' "5 BOXN + 1 BOXN GP" for one station (or all stations when st = "") and destination.
+' With more than one wagon type, a second line gives the sum: "Total: 6".
 Private Function MixText(ByVal counts As Object, ByVal st As String, ByVal dst As String, _
         ByVal types As Object, ByVal stations As Object) As String
     Dim t As Variant, s As Variant, cnt As Long, parts As String
+    Dim total As Long, kinds As Long
     For Each t In types.Keys
         cnt = 0
         If st = "" Then
@@ -393,8 +458,12 @@ Private Function MixText(ByVal counts As Object, ByVal st As String, ByVal dst A
         Else
             cnt = CountOf(counts, st & "|" & dst & "|" & t)
         End If
-        If cnt > 0 Then parts = parts & IIf(Len(parts) > 0, " + ", "") & cnt & " " & t
+        If cnt > 0 Then
+            parts = parts & IIf(Len(parts) > 0, " + ", "") & cnt & " " & t
+            total = total + cnt: kinds = kinds + 1
+        End If
     Next t
+    If kinds > 1 Then parts = parts & vbLf & CELL_TOTAL & total
     MixText = parts
 End Function
 
@@ -616,6 +685,12 @@ Private Function LastRowIn(ByVal ws As Worksheet, ByVal col As String) As Long
     LastRowIn = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
 End Function
 
+' Clears any filter left on the sheet. With rows hidden by a filter, finding the last row, clearing
+' and copying only see the visible rows, so data would be missed or left behind.
+Private Sub ShowAllRows(ByVal ws As Worksheet)
+    If ws.FilterMode Then ws.ShowAllData
+End Sub
+
 ' Last row to clear: at least 1000 (as before), more if the sheet holds more data.
 Private Function ClearToRow(ByVal ws As Worksheet) As Long
     ClearToRow = Application.WorksheetFunction.Max(1000, _
@@ -656,6 +731,7 @@ End Function
 
 Private Sub AppendValues(ByVal rng As Range, ByVal target As Worksheet)
     Dim nextRow As Long
+    ShowAllRows target
     nextRow = LastRowIn(target, "B") + 1
     rng.Copy
     target.Cells(nextRow, 1).PasteSpecial Paste:=xlPasteValuesAndNumberFormats
