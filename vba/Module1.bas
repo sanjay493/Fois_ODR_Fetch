@@ -133,7 +133,8 @@ End Sub
 
 ' FOIS lists a mixed rake on several lines, one per wagon type. Keeps the line with the most
 ' outstanding units for each indent (columns B:P) and zeroes the outstanding units (T) of the
-' others. An indent whose supplied units (V) cover all its indented units (R) is zeroed completely.
+' others. An indent whose rake has come is zeroed completely, even if the rake is up to 25 wagons short
+' of its indented units (R): FOIS can go on showing all of them outstanding after the supply (V).
 Private Sub KeepMainLines(ByVal ws As Worksheet, ByVal lastRow As Long)
     Dim data As Variant, outUnits As Variant, key As String, lineKey As String
     Dim best As Object, seen As Object, indented As Object, supplied As Object
@@ -170,7 +171,7 @@ Private Sub KeepMainLines(ByVal ws As Worksheet, ByVal lastRow As Long)
         key = keys(i)
         outUnits(i, 1) = data(i, 20)
         If best(key) <> i Then outUnits(i, 1) = 0
-        If indented(key) > 0 And supplied(key) >= indented(key) Then outUnits(i, 1) = 0
+        If supplied(key) > 0 And indented(key) - supplied(key) <= 25 Then outUnits(i, 1) = 0
     Next
     ws.Range("T2:T" & lastRow).Value2 = outUnits
 End Sub
